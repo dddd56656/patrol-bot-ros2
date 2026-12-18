@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_ros2_build:
+        description: "Run ROS 2 Jazzy container colcon build & pytest matrix"
+        type: boolean
+        default: true
+
+jobs:
+  mock-demo:
+    name: Standalone Mock Demo (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install minimal runtime dependency
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Run standalone closed-loop mock demo
+        run: python ros2_ws/run_mock_demo.py --json
+
+  ros2-jazzy-build-test:
+    name: ROS 2 Jazzy colcon build & pytest (${{ matrix.rmw }})
+    if: github.event_name != 'workflow_dispatch' || inputs.run_ros2_build
+    runs-on: ubuntu-latest
+    container:
+      image: ros:jazzy-ros-base
+    strategy:
+      fail-fast: false
+      matrix:
+        rmw: [rmw_fastrtps_cpp]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      RMW_IMPLEMENTATION: ${{ matrix.rmw }}
+      ROS_DOMAIN_ID: "42"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            python3-colcon-common-extensions \
+            python3-pytest \
+            python3-yaml \
+            python3-opencv \
+            ros-jazzy-xacro \
+            ros-jazzy-joint-state-publisher \
+            ros-jazzy-cv-bridge \
+            ros-jazzy-rmw-cyclonedds-cpp \
+            liburdfdom-tools
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Build 7-package workspace with colcon
+        working-directory: ros2_ws
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --symlink-install
+
+      - name: Run pytest suite and custom interface checks
+        working-directory: ros2_ws
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          python3 -m pytest src/patrol_core/test src/patrol_vision/test -v
+          ros2 interface show patrol_interfaces/msg/RobotStatus
+          ros2 interface show patrol_interfaces/msg/VisionDetection
+          ros2 interface show patrol_interfaces/srv/ComputeDistance
+          ros2 interface show patrol_interfaces/srv/SetActuator
+          ros2 interface show patrol_interfaces/srv/SetMode
+          ros2 interface show patrol_interfaces/action/PatrolInspect
